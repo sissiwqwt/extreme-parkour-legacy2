@@ -13,6 +13,10 @@
 #   --use_camera --headless \
 #   --exptid {your_exp_id} --proj_name {your_project_name}
 
+import sys
+sys.modules["gymtorch"] = None
+# sys.modules["gymtorch"] = type("Dummy", (), {})()
+
 import argparse
 import os
 import sys
@@ -31,6 +35,11 @@ from legged_gym.utils import get_args, task_registry
 import numpy as np
 import torch
 from scipy.spatial.transform import Rotation as R_scipy
+
+sim_params = gymapi.SimParams()
+sim_params.use_gpu_pipeline = False
+sim_params.physx.use_gpu = False
+sim_params.physx.num_threads = 4
 
 
 def _pop_script_argv():
@@ -97,6 +106,11 @@ def _pop_script_argv():
         type=int,
         default=540,
         help="Third-person camera height (body mode uses depth sensor size).",
+    )
+    p.add_argument(
+         "--use_gpu",
+        action="store_true",
+        help="Enable GPU simulation and RL. Default: False (CPU only, safer).",
     )
     ns, rest = p.parse_known_args()
     sys.argv = [sys.argv[0]] + rest
@@ -192,6 +206,24 @@ def play_headless_record(args, rec_cfg):
     faulthandler.enable()
 
     args.headless = True
+    # ---- GPU / CPU control ----
+
+    if not getattr(rec_cfg, "use_gpu", False):
+        print("[INFO] Running in CPU mode (GPU disabled)")
+
+        args.sim_device = "cpu"
+        args.rl_device = "cpu"
+        args.pipeline = "cpu"
+
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+
+    else:
+        print("[INFO] Running in GPU mode")
+
+        if not hasattr(args, "sim_device") or args.sim_device is None:
+            args.sim_device = "cuda:0"
+        if not hasattr(args, "rl_device") or args.rl_device is None:
+            args.rl_device = "cuda:0"
 
     if not args.use_camera:
         raise RuntimeError(
@@ -247,6 +279,22 @@ def play_headless_record(args, rec_cfg):
     env_cfg.domain_rand.push_interval_s = 6
     env_cfg.domain_rand.randomize_base_mass = False
     env_cfg.domain_rand.randomize_base_com = False
+
+    def _patch_sim_params(env_cfg, use_gpu):
+
+        if not hasattr(env_cfg, "sim"):
+
+            return
+
+        if not use_gpu:
+
+            env_cfg.sim.use_gpu_pipeline = False
+
+            if hasattr(env_cfg.sim, "physx"):
+
+                env_cfg.sim.physx.use_gpu = False
+
+    _patch_sim_params(env_cfg, rec_cfg.use_gpu)
 
     env, _ = task_registry.make_env(name=args.task, args=args, env_cfg=env_cfg)
     obs = env.get_observations()
@@ -424,4 +472,5 @@ def play_headless_record(args, rec_cfg):
 if __name__ == "__main__":
     rec = _pop_script_argv()
     cli = get_args()
+    rec.use_gpu = getattr(rec, "use_gpu", False)
     play_headless_record(cli, rec)
